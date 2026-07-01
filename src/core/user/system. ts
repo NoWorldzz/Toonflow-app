@@ -1,0 +1,258 @@
+/** 用户系统模块
+ * Halo Drama User System
+ * 
+ * 支持多用户、角色、权限管理
+ */
+
+import db from "@/utils/db";
+import md5 from "js-md5";
+import { v4 as uuid } from "uuid";
+
+/** 用户角色 */
+export type UserRole = "admin" | "editor" | "viewer";
+
+/** 用户状态 */
+export type UserStatus = "active" | "disabled" | "pending";
+
+/** 用户信息 */
+export interface User {
+  id: number;
+  username: string;
+  password: string;          // MD5 加密
+  role: UserRole;
+  status: UserStatus;
+  email?: string;
+  avatar?: string;
+  credits: number;           // Credits 余额
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 用户会话 */
+export interface UserSession {
+  id: string;                // UUID
+  userId: number;
+  token: string;
+  expiresAt: number;
+  createdAt: number;
+}
+
+/** 登录结果 */
+export interface LoginResult {
+  success: boolean;
+  user?: User;
+  token?: string;
+  message?: string;
+}
+
+/**
+ * 创建用户
+ */
+export async function createUser(data: {
+  username: string;
+  password: string;
+  role?: UserRole;
+  email?: string;
+}): Promise<number> {
+  const now = Date.now();
+  const passwordHash = md5(data.password);
+  
+  const id = await db("o_user").insert({
+    username: data.username,
+    password: passwordHash,
+    role: data.role || "viewer",
+    status: "active",
+    email: data.email || "",
+    credits: 0,              // 新用户初始 Credits
+    createdAt: now,
+    updatedAt: now,
+  });
+  
+  // 初始化用户 Credits 账户
+  await db("o_credits").insert({
+    userId: id,
+    balance: 0,
+    totalEarned: 0,
+    totalSpent: 0,
+    updatedAt: now,
+  });
+  
+  return id;
+}
+
+/**
+ * 用户登录
+ */
+export async function login(username: string, password: string): Promise<LoginResult> {
+  const user = await db("o_user").where("username", username).first();
+  
+  if (!user) {
+    return { success: false, message: "用户不存在" };
+  }
+  
+  if (user.status === "disabled") {
+    return { success: false, message: "账号已被禁用" };
+  }
+  
+  const passwordHash = md5(password);
+  if (user.password !== passwordHash) {
+    return { success: false, message: "密码错误" };
+  }
+  
+  // 生成会话 token
+  const token = uuid();
+  const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000; // 7 天
+  
+  await db("o_user_session").insert({
+    id: uuid(),
+    userId: user.id,
+    token,
+    expiresAt,
+    createdAt: Date.now(),
+  });
+  
+  // 更新最后登录时间
+  await db("o_user").where("id", user.id).update({ updatedAt: Date.now() });
+  
+  return {
+    success: true,
+    user: {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      status: user.status,
+      email: user.email,
+      avatar: user.avatar,
+      credits: user.credits,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    },
+    token,
+  };
+}
+
+/**
+ * 用户登出
+ */
+export async function logout(token: string): Promise<void> {
+  await db("o_user_session").where("token", token).del();
+}
+
+/**
+ * 验证 Token
+ */
+export async function verifyToken(token: string): Promise<User | null> {
+  const session = await db("o_user_session")
+    .where("token", token)
+    .where("expiresAt", ">", Date.now())
+    .first();
+  
+  if (!session) {
+    return null;
+  }
+  
+  return db("o_user").where("id", session.userId).first();
+}
+
+/**
+ * 修改密码
+ */
+export async function changePassword(
+  userId: number,
+  oldPassword: string,
+  newPassword: string
+): Promise<{ success: boolean; message: string }> {
+  const user = await db("o_user").where("id", userId).first();
+  
+  if (!user) {
+    return { success: false, message: "用户不存在" };
+  }
+  
+  const oldHash = md5(oldPassword);
+  if (user.password !== oldHash) {
+    return { success: false, message: "原密码错误" };
+  }
+  
+  const newHash = md5(newPassword);
+  await db("o_user").where("id", userId).update({
+    password: newHash,
+    updatedAt: Date.now(),
+  });
+  
+  return { success: true, message: "密码修改成功" };
+}
+
+/**
+ * 检查权限
+ */
+export function hasPermission(role: UserRole, action: string): boolean {
+  const permissions: Record<UserRole, string[]> = {
+    admin: ["*"],
+    editor: ["read", "write", "task.create", "task.own"],
+    viewer: ["read", "task.own"],
+  };
+  
+  const rolePerms = permissions[role] || [];
+  return rolePerms.includes("*") || rolePerms.includes(action);
+}
+
+/**
+ * 获取用户列表 (管理员)
+ */
+export async function getUserList(options?: {
+  role?: UserRole;
+  status?: UserStatus;
+  page?: number;
+  pageSize?: number;
+}): Promise<{ users: User[]; total: number }> {
+  let query = db("o_user");
+  
+  if (options?.role) {
+    query = query.where("role", options.role);
+  }
+  if (options?.status) {
+    query = query.where("status", options.status);
+  }
+  
+  const total = await query.clone().count("id as count").first();
+  const users = await query
+    .orderBy("createdAt", "desc")
+    .limit(options?.pageSize || 20)
+    .offset(((options?.page || 1) - 1) * (options?.pageSize || 20));
+  
+  return { users, total: total?.count || 0 };
+}
+
+/**
+ * 更新用户信息
+ */
+export async function updateUser(
+  userId: number,
+  data: Partial<Pick<User, "email" | "avatar" | "role" | "status" | "credits">>
+): Promise<void> {
+  await db("o_user").where("id", userId).update({
+    ...data,
+    updatedAt: Date.now(),
+  });
+}
+
+/**
+ * 删除用户
+ */
+export async function deleteUser(userId: number): Promise<void> {
+  await db("o_user").where("id", userId).del();
+  await db("o_credits").where("userId", userId).del();
+  await db("o_user_session").where("userId", userId).del();
+}
+
+export default {
+  createUser,
+  login,
+  logout,
+  verifyToken,
+  changePassword,
+  hasPermission,
+  getUserList,
+  updateUser,
+  deleteUser,
+};
