@@ -1,0 +1,182 @@
+/**
+ * 基础 Repository 实现
+ * Halo Drama Base Repository
+ */
+import type { IRepository, IQueryBuilder, PaginationParams, PagedResult } from "./types";
+
+/**
+ * 创建基础 Repository
+ * 为每个表生成标准 CRUD 操作
+ */
+export function createRepository<T extends { id: number }>(
+  tableName: string,
+  db: any
+): IRepository<T> {
+  return {
+    async findById(id: number): Promise<T | null> {
+      return db(tableName).where("id", id).first();
+    },
+
+    async findAll(): Promise<T[]> {
+      return db(tableName).select("*");
+    },
+
+    async findWhere(where: Partial<T>): Promise<T[]> {
+      return db(tableName).where(where).select("*");
+    },
+
+    async create(data: Partial<T>): Promise<number> {
+      const [id] = await db(tableName).insert(data);
+      return id;
+    },
+
+    async update(id: number, data: Partial<T>): Promise<number> {
+      return db(tableName).where("id", id).update(data);
+    },
+
+    async delete(id: number): Promise<number> {
+      return db(tableName).where("id", id).del();
+    },
+  };
+}
+
+/**
+ * 创建分页查询
+ */
+export function createPagedQuery<T>(
+  tableName: string,
+  db: any,
+  params: PaginationParams
+): IQueryBuilder<T> {
+  const { page, pageSize, sortBy = "id", sortOrder = "desc" } = params;
+  const offset = (page - 1) * pageSize;
+
+  return {
+    select(...fields: string[]): IQueryBuilder<T> {
+      const query = fields.length > 0 
+        ? db(tableName).select(...fields) 
+        : db(tableName).select("*");
+      return createChainedQuery<T>(query, tableName, db);
+    },
+
+    where(conditions: Partial<T>): IQueryBuilder<T> {
+      return createChainedQuery<T>(db(tableName).where(conditions), tableName, db);
+    },
+
+    whereIn(field: string, values: any[]): IQueryBuilder<T> {
+      return createChainedQuery<T>(db(tableName).whereIn(field, values), tableName, db);
+    },
+
+    whereNull(field: string): IQueryBuilder<T> {
+      return createChainedQuery<T>(db(tableName).whereNull(field), tableName, db);
+    },
+
+    whereNotNull(field: string): IQueryBuilder<T> {
+      return createChainedQuery<T>(db(tableName).whereNotNull(field), tableName, db);
+    },
+
+    orderBy(field: string, direction: "asc" | "desc" = "asc"): IQueryBuilder<T> {
+      return createChainedQuery<T>(db(tableName).orderBy(field, direction), tableName, db);
+    },
+
+    limit(count: number): IQueryBuilder<T> {
+      return createChainedQuery<T>(db(tableName).limit(count), tableName, db);
+    },
+
+    offset(count: number): IQueryBuilder<T> {
+      return createChainedQuery<T>(db(tableName).offset(count), tableName, db);
+    },
+
+    async first(): Promise<T | null> {
+      return db(tableName).first();
+    },
+
+    async all(): Promise<T[]> {
+      return db(tableName).select("*");
+    },
+
+    async count(): Promise<number> {
+      const result = await db(tableName).count("id as count").first();
+      return Number(result?.count || 0);
+    },
+  };
+}
+
+/**
+ * 链式查询辅助函数
+ */
+function createChainedQuery<T>(query: any, tableName: string, db: any): IQueryBuilder<T> {
+  return {
+    select(...fields: string[]): IQueryBuilder<T> {
+      return createChainedQuery<T>(query.select(...fields), tableName, db);
+    },
+
+    where(conditions: Partial<T>): IQueryBuilder<T> {
+      return createChainedQuery<T>(query.where(conditions), tableName, db);
+    },
+
+    whereIn(field: string, values: any[]): IQueryBuilder<T> {
+      return createChainedQuery<T>(query.whereIn(field, values), tableName, db);
+    },
+
+    whereNull(field: string): IQueryBuilder<T> {
+      return createChainedQuery<T>(query.whereNull(field), tableName, db);
+    },
+
+    whereNotNull(field: string): IQueryBuilder<T> {
+      return createChainedQuery<T>(query.whereNotNull(field), tableName, db);
+    },
+
+    orderBy(field: string, direction: "asc" | "desc" = "asc"): IQueryBuilder<T> {
+      return createChainedQuery<T>(query.orderBy(field, direction), tableName, db);
+    },
+
+    limit(count: number): IQueryBuilder<T> {
+      return createChainedQuery<T>(query.limit(count), tableName, db);
+    },
+
+    offset(count: number): IQueryBuilder<T> {
+      return createChainedQuery<T>(query.offset(count), tableName, db);
+    },
+
+    async first(): Promise<T | null> {
+      return query.first();
+    },
+
+    async all(): Promise<T[]> {
+      return query.select("*");
+    },
+
+    async count(): Promise<number> {
+      const result = await query.count("id as count").first();
+      return Number(result?.count || 0);
+    },
+  };
+}
+
+/**
+ * 预定义的 Repositories
+ * 为核心表生成专用 Repository
+ */
+export const Repositories = {
+  // 用户相关
+  user: (db: any) => createRepository("o_user", db),
+  
+  // 项目相关
+  project: (db: any) => createRepository("o_project", db),
+  
+  // 配置相关
+  setting: (db: any) => createRepository("o_setting", db),
+  agentDeploy: (db: any) => createRepository("o_agentDeploy", db),
+  vendorConfig: (db: any) => createRepository("o_vendorConfig", db),
+  
+  // 资产相关
+  assets: (db: any) => createRepository("o_assets", db),
+  image: (db: any) => createRepository("o_image", db),
+  video: (db: any) => createRepository("o_video", db),
+  
+  // 任务相关
+  tasks: (db: any) => createRepository("o_tasks", db),
+};
+
+export default { createRepository, createPagedQuery, Repositories };
