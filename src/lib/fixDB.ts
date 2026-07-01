@@ -186,9 +186,6 @@ export default async (knex: Knex): Promise<void> => {
   if (Number(minimaxVer) < 2.1) {
     u.vendor.writeCode("minimax", vendorData["minimax.ts"]);
   }
-  const toonflowVer = await u.vendor.getVendor("toonflow").version;
-  if (Number(toonflowVer) < 3.2) {
-    u.vendor.writeCode("toonflow", vendorData["toonflow.ts"]);
   }
 };
 
@@ -202,7 +199,6 @@ async function tempOnsert(tsCode: string) {
     id: vendor.id,
     inputValues: JSON.stringify(vendor.inputValues ?? {}),
     models: JSON.stringify([]),
-    enable: vendor.id == "toonflow" ? 1 : 0,
   });
   u.vendor.writeCode(vendor.id, tsCode);
 }
