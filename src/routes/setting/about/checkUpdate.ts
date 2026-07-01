@@ -28,7 +28,9 @@ export default router.post(
   async (req, res) => {
     const { source, url } = req.body;
 
-    const getUrl = url ?? "https://toonflow.oss-cn-beijing.aliyuncs.com/update.json";
+    // 需要自定义更新 URL 时通过参数传入，不再使用默认的第三方 OSS 地址
+    if (!url) return res.status(400).send(error("未提供更新源地址"));
+    const getUrl = url;
 
     const versionInfo = await fetch(getUrl).then((res) => res.json());
     if (!versionInfo) return res.status(400).send(error("无法获取版本信息"));
