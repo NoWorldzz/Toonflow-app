@@ -110,7 +110,7 @@ export default router.post(
 
       res.status(200).send(success());
     } catch (err) {
-      res.status(500).send({ error: String(err) });
+      res.status(500).send(error(u.error(err).message || "操作失败"));
     }
   },
 );

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { v4 as uuidv4 } from "uuid";
 import { error, success } from "@/lib/responseFormat";
 import { validateFields } from "@/middleware/middleware";
+import sensitiveFilter from "@/utils/sensitiveFilter";
 
 const router = express.Router();
 
@@ -42,18 +43,29 @@ const assetTypeConfig: Record<AssetType, AssetTypeConfig> = {
   },
 };
 
-function buildPrompt(cfg: AssetTypeConfig, artStyle: string, name: string, prompt: string): string {
+function buildPrompt(cfg: AssetTypeConfig, artStyle: string, name: string, prompt: string, projectIntro?: string): string {
+  const introSection = projectIntro ? `\n**项目主题背景：**\n${projectIntro}\n` : "";
   return `
-    请根据以下参数生成${cfg.promptTitle}：
+    你是一名专业的动画/影视概念设计师，请根据以下参数为${cfg.label}生成高质量的生图提示词（英文）：
 
-    **基础参数：**
-    - 画风风格: ${artStyle || "未指定"}
-
+    **项目信息：**
+    - 画风风格: ${artStyle || "写实风格"}
+    ${introSection}
     **${cfg.label}设定：**
-    - 名称:${name},
-    - 提示词:${prompt},
+    - 名称: ${name}
+    - 角色/资产描述: ${prompt}
 
-    请严格按照系统规范生成${cfg.promptEnd}。
+    **重要约束：**
+    1. 提示词必须紧密围绕上述项目主题和风格，不得偏离
+    2. 提示词中不得包含任何敏感词、政治人物、暴力、色情、血腥等内容
+    3. 提示词应使用英文输出，详细描述${cfg.label}的外观、服饰、姿态、环境氛围
+    4. 提示词要具体、有画面感，包含构图、光线、色调等视觉元素
+    5. 如果是角色，描述其面部特征、发型、服装、配饰等
+    6. 如果是场景，描述环境、建筑风格、天气、时间等
+    7. 如果是道具，描述材质、颜色、尺寸、用途等
+    ${sensitiveFilter.instruction}
+
+    请输出优化后的英文生图提示词，不要添加任何解释说明。
   `;
 }
 
@@ -93,7 +105,7 @@ export default router.post("/", validateFields(requestSchema), async (req, res) 
   }
 
   // 3. 后台异步并发生成，不阻塞响应
-  const limit = pLimit(concurrentCount ?? 1);
+  const limit = pLimit(concurrentCount ?? 100);
 
   const tasks = items.map((item: { id: number; type: string; name: string; prompt: string; base64: string | null | undefined }, index: number) =>
     limit(async () => {
@@ -108,7 +120,7 @@ export default router.post("/", validateFields(requestSchema), async (req, res) 
       await u.db("o_assets").where("id", item.id).update({ imageId });
 
       const imagePath = `/${projectId}/${cfg.dir}/${uuidv4()}.jpg`;
-      const userPrompt = buildPrompt(cfg, project.artStyle ?? "", item.name, item.prompt);
+      const userPrompt = buildPrompt(cfg, project.artStyle ?? "", item.name, item.prompt, project.intro ?? "");
       const describe = `生成${cfg.label}图，名称：${item.name}，提示词：${item.prompt}`;
       const relatedObjects = { id: item.id, projectId, type: cfg.label };
       try {

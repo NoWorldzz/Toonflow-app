@@ -113,7 +113,7 @@ export default router.post("/", validateFields(requestSchema), async (req, res) 
         relatedObjects: JSON.stringify(relatedObjects),
       },
     );
-    aiImage.save(imagePath);
+    await aiImage.save(imagePath);
     // 5. 更新记录 & 返回结果
     const imageData = await u.db("o_image").where("id", imageId).select("*").first();
     if (!imageData) return res.status(500).send("资产已被删除");
@@ -130,7 +130,6 @@ export default router.post("/", validateFields(requestSchema), async (req, res) 
       });
 
     const path = await u.oss.getSmallImageUrl(imagePath);
-    await u.db("o_assets").where("id", id).update({ imageId });
 
     return res.status(200).send(success({ path, assetsId: id }));
   } catch (e) {

@@ -79,6 +79,6 @@ export default router.post("/", async (req, res) => {
     );
     res.status(200).send(success(result));
   } catch (err) {
-    res.status(500).send({ error: String(err) });
+    res.status(500).send(error(u.error(err).message || "查询失败"));
   }
 });

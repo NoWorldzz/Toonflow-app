@@ -160,7 +160,76 @@ const imageRequest = async (config: ImageConfig, model: ImageModel): Promise<str
 };
 
 const videoRequest = async (config: VideoConfig, model: VideoModel): Promise<string> => {
-  return "";
+  if (!vendor.inputValues.apiKey) throw new Error("缺少API Key");
+  const apiKey = vendor.inputValues.apiKey.replace(/^Bearer\s+/i, "");
+  const submitUrl = vendor.inputValues.baseUrl;
+  // 查询接口：baseUrl 去掉 /submit 后缀，拼接 /query
+  const queryUrl = submitUrl.replace(/\/submit\/?$/, "/query");
+  const referenceList = (config.referenceList || []).map((r) => r.base64).filter(Boolean);
+
+  // yt-video-2.0 是图生视频模型，必须有参考图
+  if (model.modelName.toLowerCase().includes("yt-video") && !referenceList.length) {
+    throw new Error("yt-video-2.0 是图生视频模型，必须在工作台中添加至少一张参考图");
+  }
+
+  // yt-video 系列用 Image.Base64（原生API格式），prompt 限制 200 字符；hy-video 用 image_url，prompt 限制 500
+  const isYtVideo = model.modelName.toLowerCase().includes("yt-video");
+  const promptLimit = isYtVideo ? 200 : 500;
+  const body: Record<string, any> = {
+    model: model.modelName,
+    prompt: config.prompt.substring(0, promptLimit),
+    ...(referenceList.length
+      ? isYtVideo
+        ? { Image: { Base64: referenceList[0].replace(/^data:image\/[^;]+;base64,/, "") } }
+        : { image_url: referenceList[0] }
+      : {}),
+  };
+
+  logger(`[videoRequest] 提交视频任务，模型: ${model.modelName}, body: ${JSON.stringify(body)}`);
+  const response = await fetch(submitUrl, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`提交失败，状态码: ${response.status}, 错误: ${errorText}`);
+  }
+  const data = await response.json();
+  const taskId = data.id;
+  logger(`[videoRequest] 任务已提交, ID: ${taskId}`);
+
+  if (!taskId) throw new Error(`提交失败: ${JSON.stringify(data)}`);
+
+  // 轮询查询任务状态
+  const res = await pollTask(async () => {
+    const queryResponse = await fetch(queryUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: model.modelName, id: taskId }),
+    });
+    if (!queryResponse.ok) {
+      const errorText = await queryResponse.text();
+      throw new Error(`查询失败，状态码: ${queryResponse.status}, 错误: ${errorText}`);
+    }
+    const queryData = await queryResponse.json();
+    const status = queryData.status;
+    logger(`[videoRequest] 任务状态: ${status}, 进度: ${queryData.progress ?? "N/A"}, 完整响应: ${JSON.stringify(queryData).substring(0, 300)}`);
+    switch (status) {
+      case "completed":
+        // 尝试多种可能的视频 URL 位置
+        const videoUrl = queryData.data?.url || queryData.data?.[0]?.url || queryData.url || queryData.video_url;
+        if (videoUrl) return { completed: true, data: videoUrl };
+        return { completed: true, error: "任务完成但未返回视频URL" };
+      case "failed":
+        return { completed: true, error: queryData.error?.message || "视频生成失败" };
+      default:
+        return { completed: false };
+    }
+  }, 5000, 600000); // 5s 间隔，最多 10 分钟
+
+  if (res.error) throw new Error(res.error);
+  return await urlToBase64(res.data!);
 };
 
 const ttsRequest = async (config: TTSConfig, model: TTSModel): Promise<string> => {

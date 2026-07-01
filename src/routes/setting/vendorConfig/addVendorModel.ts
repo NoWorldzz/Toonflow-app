@@ -45,17 +45,26 @@ export default router.post(
   async (req, res) => {
     const { id, model } = req.body;
 
-    const models = await u.db("o_vendorConfig").where("id", id).first("models");
-    if (models?.models) {
-      const existingModels = JSON.parse(models.models);
-      existingModels.push(model);
-      await u
-        .db("o_vendorConfig")
-        .where("id", id)
-        .update({
-          models: JSON.stringify(existingModels),
-        });
+    const vendorRow = await u.db("o_vendorConfig").where("id", id).first("models");
+    let existingModels: any[] = [];
+
+    if (vendorRow?.models) {
+      existingModels = typeof vendorRow.models === "string" ? JSON.parse(vendorRow.models) : vendorRow.models;
     }
-    res.status(200).send(success("更新成功"));
+
+    // 去重：检查 modelName 是否已存在
+    const duplicate = existingModels.find((m: any) => m.modelName === model.modelName);
+    if (duplicate) {
+      return res.status(400).send(error(`模型 "${model.modelName}" 已存在，请勿重复添加`));
+    }
+
+    existingModels.push(model);
+    await u
+      .db("o_vendorConfig")
+      .where("id", id)
+      .update({
+        models: JSON.stringify(existingModels),
+      });
+    res.status(200).send(success("模型添加成功"));
   },
 );

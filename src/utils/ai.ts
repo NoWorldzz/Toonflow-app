@@ -50,15 +50,38 @@ async function resolveModelName(value: AiType | `${string}:${string}`): Promise<
     //正常流程
     //高级配置
     if (agentUseModeVal?.value == "1") {
-      const agentDeployData = await u.db("o_agentDeploy").where("key", value).first();
-      if (!agentDeployData?.modelName) throw new Error(`高级配置模式下，未找到对应的模型配置 ${value}`);
+      let agentDeployData = await u.db("o_agentDeploy").where("key", value).first();
+      // 回退链：顶级Agent无配置时，回退到其下有配置的第一个子类型
+      if (!agentDeployData?.modelName && (value === "scriptAgent" || value === "productionAgent")) {
+        agentDeployData = await u.db("o_agentDeploy").where("key", "like", `${value}:%`).whereNot("modelName", "").first();
+      }
+      if (!agentDeployData?.modelName && value === "universalAi") {
+        agentDeployData = (await u.db("o_agentDeploy").where("key", "scriptAgent").whereNot("modelName", "").first())
+          || (await u.db("o_agentDeploy").where("key", "like", "scriptAgent:%").whereNot("modelName", "").first())
+          || (await u.db("o_agentDeploy").where("key", "productionAgent").whereNot("modelName", "").first())
+          || (await u.db("o_agentDeploy").where("key", "like", "productionAgent:%").whereNot("modelName", "").first());
+      }
+      if (!agentDeployData?.modelName) {
+        if (value === "universalAi") throw new Error("请先在部署配置中配置 AI 模型，当前未找到任何可用的模型配置");
+        throw new Error(`高级配置模式下，未找到对应的模型配置 ${value}`);
+      }
       return agentDeployData?.modelName as `${number}:${string}`;
     }
     //简易配置
     if (agentUseModeVal?.value == "0") {
       const [mainly] = value!.split(/:(.+)/);
-      const mainlyData = await u.db("o_agentDeploy").where("key", mainly).first();
-      if (!mainlyData?.modelName) throw new Error(`简易配置模式下，未找到部署配置 ${value}`);
+      let mainlyData = await u.db("o_agentDeploy").where("key", mainly).first();
+      // universalAi 回退链：universalAi → scriptAgent → productionAgent（都是文本模型，功能相近）
+      if (!mainlyData?.modelName && mainly === "universalAi") {
+        mainlyData = (await u.db("o_agentDeploy").where("key", "scriptAgent").first()) || mainlyData;
+      }
+      if (!mainlyData?.modelName && mainly === "universalAi") {
+        mainlyData = (await u.db("o_agentDeploy").where("key", "productionAgent").first()) || mainlyData;
+      }
+      if (!mainlyData?.modelName) {
+        if (mainly === "universalAi") throw new Error("请先在部署配置中配置 AI 模型，当前未找到任何可用的模型配置");
+        throw new Error(`简易配置模式下，未找到部署配置 ${value}`);
+      }
       return mainlyData?.modelName as `${number}:${string}`;
     }
 
@@ -84,15 +107,38 @@ async function getModelConfig(value: AiType | `${string}:${string}`) {
     //正常流程
     //高级配置
     if (agentUseModeVal?.value == "1") {
-      const agentDeployData = await u.db("o_agentDeploy").where("key", value).first();
-      if (!agentDeployData?.modelName) throw new Error(`高级配置模式下，未找到对应的模型配置 ${value}`);
+      let agentDeployData = await u.db("o_agentDeploy").where("key", value).first();
+      // 回退链：顶级Agent无配置时，回退到其下有配置的第一个子类型
+      if (!agentDeployData?.modelName && (value === "scriptAgent" || value === "productionAgent")) {
+        agentDeployData = await u.db("o_agentDeploy").where("key", "like", `${value}:%`).whereNot("modelName", "").first();
+      }
+      if (!agentDeployData?.modelName && value === "universalAi") {
+        agentDeployData = (await u.db("o_agentDeploy").where("key", "scriptAgent").whereNot("modelName", "").first())
+          || (await u.db("o_agentDeploy").where("key", "like", "scriptAgent:%").whereNot("modelName", "").first())
+          || (await u.db("o_agentDeploy").where("key", "productionAgent").whereNot("modelName", "").first())
+          || (await u.db("o_agentDeploy").where("key", "like", "productionAgent:%").whereNot("modelName", "").first());
+      }
+      if (!agentDeployData?.modelName) {
+        if (value === "universalAi") throw new Error("请先在部署配置中配置 AI 模型，当前未找到任何可用的模型配置");
+        throw new Error(`高级配置模式下，未找到对应的模型配置 ${value}`);
+      }
       return agentDeployData;
     }
     //简易配置
     if (agentUseModeVal?.value == "0") {
       const [mainly] = value!.split(/:(.+)/);
-      const mainlyData = await u.db("o_agentDeploy").where("key", mainly).first();
-      if (!mainlyData?.modelName) throw new Error(`简易配置模式下，未找到部署配置 ${value}`);
+      let mainlyData = await u.db("o_agentDeploy").where("key", mainly).first();
+      // universalAi 回退链：universalAi → scriptAgent → productionAgent（都是文本模型，功能相近）
+      if (!mainlyData?.modelName && mainly === "universalAi") {
+        mainlyData = (await u.db("o_agentDeploy").where("key", "scriptAgent").first()) || mainlyData;
+      }
+      if (!mainlyData?.modelName && mainly === "universalAi") {
+        mainlyData = (await u.db("o_agentDeploy").where("key", "productionAgent").first()) || mainlyData;
+      }
+      if (!mainlyData?.modelName) {
+        if (mainly === "universalAi") throw new Error("请先在部署配置中配置 AI 模型，当前未找到任何可用的模型配置");
+        throw new Error(`简易配置模式下，未找到部署配置 ${value}`);
+      }
       return mainlyData;
     }
 
@@ -164,9 +210,17 @@ async function withTaskRecord<T>(
 async function urlToBase64(url: string, retries = 3, delay = 1000): Promise<string> {
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const res = await axios.get(url, { responseType: "arraybuffer" });
-      const base64 = Buffer.from(res.data).toString("base64");
-      return `${base64}`;
+      const res = await axios.get(url, {
+        responseType: "stream",
+        timeout: 30000, // 30秒超时
+      });
+      // 使用流式读取，分块收集数据，避免大图一次性加载到内存造成阻塞
+      const chunks: Buffer[] = [];
+      for await (const chunk of res.data) {
+        chunks.push(Buffer.from(chunk));
+      }
+      const base64 = Buffer.concat(chunks).toString("base64");
+      return base64;
     } catch (e) {
       if (attempt === retries) throw e;
       await new Promise((resolve) => setTimeout(resolve, delay * attempt));
@@ -201,7 +255,8 @@ class AiText {
       ...(input.tools && { stopWhen: stepCountIs(Object.keys(input.tools).length * 50) }),
       ...input,
       model: await this.resolveModel(),
-      ...(config?.temperature && { temperature: config.temperature }),
+      // 图片提示词生成需要较高温度以提高创造性，agent 配置中的 temperature 优先，否则默认 1.2
+      temperature: config?.temperature ?? 1.2,
       ...(config?.maxOutputTokens && { maxOutputTokens: config.maxOutputTokens }),
     } as Parameters<typeof generateText>[0]);
   }
@@ -212,7 +267,8 @@ class AiText {
       ...(input.tools && { stopWhen: stepCountIs(Object.keys(input.tools).length * 50) }),
       ...input,
       model: await this.resolveModel(extractReasoningMiddleware({ tagName: "reasoning_content", separator: "\n" })),
-      ...(config?.temperature && { temperature: config.temperature }),
+      // 图片提示词生成需要较高温度以提高创造性，agent 配置中的 temperature 优先，否则默认 1.2
+      temperature: config?.temperature ?? 1.2,
       ...(config?.maxOutputTokens && { maxOutputTokens: config.maxOutputTokens }),
     } as Parameters<typeof streamText>[0]);
   }

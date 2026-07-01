@@ -1,10 +1,12 @@
 import express from "express";
 import u from "@/utils";
+import pLimit from "p-limit";
 import { z } from "zod";
 import sharp from "sharp";
 import { success } from "@/lib/responseFormat";
 import { validateFields } from "@/middleware/middleware";
 import { Output } from "ai";
+import sensitiveFilter from "@/utils/sensitiveFilter";
 const router = express.Router();
 
 export default router.post(
@@ -16,7 +18,7 @@ export default router.post(
     concurrentCount: z.number().min(1).optional(),
   }),
   async (req, res) => {
-    const { assetIds, projectId, scriptId, concurrentCount = 5 } = req.body;
+    const { assetIds, projectId, scriptId, concurrentCount = 15 } = req.body;
 
     const projectSettingData = await u.db("o_project").where("id", projectId).select("imageModel", "imageQuality", "artStyle").first();
 
@@ -72,7 +74,7 @@ export default router.post(
       const typeConfig = promptRecord[item.type!] || promptRecord["role"];
 
       const { text } = await u.Ai.Text("universalAi").invoke({
-        system: `${typeConfig.prompt}`,
+        system: `${typeConfig.prompt}\n${sensitiveFilter.instruction}`,
         messages: [
           {
             role: "user",
@@ -124,11 +126,10 @@ export default router.post(
       }
     };
 
-    // 按 concurrentCount 分批并发执行
-    for (let i = 0; i < assetsDataArr.length; i += concurrentCount) {
-      const batch = assetsDataArr.slice(i, i + concurrentCount);
-      const batchResults = await Promise.all(batch.map(generateSingleAsset));
-      imageData.push(...batchResults);
-    }
+    // 使用 p-limit 控制并发，单个任务失败不影响整批
+    const limit = pLimit(concurrentCount);
+    const tasks = assetsDataArr.map((item) => limit(() => generateSingleAsset(item)));
+    const batchResults = await Promise.all(tasks);
+    imageData.push(...batchResults);
   },
 );

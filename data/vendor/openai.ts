@@ -142,10 +142,160 @@ const textRequest = (model: TextModel, think: boolean, thinkLevel: 0 | 1 | 2 | 3
   return createOpenAI({ baseURL: vendor.inputValues.baseUrl, apiKey }).chat(model.modelName);
 };
 const imageRequest = async (config: ImageConfig, model: ImageModel): Promise<string> => {
-  return "";
+  if (!vendor.inputValues.apiKey) throw new Error("缺少API Key");
+  const apiKey = vendor.inputValues.apiKey.replace(/^Bearer\s+/i, "");
+  const baseUrl = vendor.inputValues.baseUrl;
+  const lowerName = model.modelName.toLowerCase();
+  const imageBase64List = (config.imageBase64 || []).filter(Boolean);
+
+  // Gemini / nano 系模型：走 chat/completions 接口，从返回的 markdown 中提取图片
+  if (lowerName.includes("gemini") || lowerName.includes("nano")) {
+    const imageConfigGoogle: Record<string, string> = {
+      aspect_ratio: config.aspectRatio,
+      image_size: config.size,
+    };
+    const messages: any[] = [];
+    if (imageBase64List.length) {
+      messages.push({
+        role: "user",
+        content: imageBase64List.map((b: string) => ({ type: "image_url", image_url: { url: b } })),
+      });
+    }
+    messages.push({ role: "user", content: config.prompt + "请直接输出图片" });
+    const body = {
+      model: model.modelName,
+      messages,
+      extra_body: { google: { image_config: imageConfigGoogle } },
+    };
+    logger(`[imageRequest] 使用 gemini 适配器，模型: ${model.modelName}`);
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`请求失败，状态码: ${response.status}, 错误信息: ${errorText}`);
+    }
+    const data = await response.json();
+    logger(`[imageRequest] Gemini 响应: ${JSON.stringify(data).substring(0, 500)}`);
+    // 尝试多种响应格式
+    // 格式1: chat/completions 返回 (choices[0].message.content 中的 markdown 图片)
+    const content = data.choices?.[0]?.message?.content;
+    if (content) {
+      const regex = /!\[([^\]]*)\]\((data:image\/[^;]+;base64,[A-Za-z0-9+/=]+|https?:\/\/[^\s)]+|\/\/[^\s)]+|[^\s)]+)\)/;
+      const match = content.match(regex);
+      if (match) {
+        const raw = match[2].trim();
+        const url = raw.startsWith("data:") ? raw : raw.split(/\s+/)[0];
+        if (url.startsWith("data:image")) return url;
+        return await urlToBase64(url);
+      }
+    }
+    // 格式2: images/generations 返回 (data[0].b64_json 或 data[0].url)
+    if (data.data?.[0]) {
+      const img = data.data[0];
+      if (img.b64_json) return `data:image/png;base64,${img.b64_json}`;
+      if (img.url) return await urlToBase64(img.url);
+    }
+    throw new Error(`未能从响应中提取图片: ${JSON.stringify(data).substring(0, 300)}`);
+    const raw = match[2].trim();
+    const url = raw.startsWith("data:") ? raw : raw.split(/\s+/)[0];
+    if (url.startsWith("data:image")) return url;
+    return await urlToBase64(url);
+  }
+
+  // 其他模型：走 images/generations 标准接口
+  const body: Record<string, any> = {
+    model: model.modelName,
+    prompt: config.prompt,
+    n: 1,
+    size: config.aspectRatio === "9:16" ? "1024x1792" : "1792x1024",
+    response_format: "b64_json",
+  };
+  if (imageBase64List.length) {
+    body.image = imageBase64List[0];
+  }
+  logger(`[imageRequest] 使用标准接口，模型: ${model.modelName}`);
+  const response = await fetch(`${baseUrl}/images/generations`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`请求失败，状态码: ${response.status}, 错误信息: ${errorText}`);
+  }
+  const data = await response.json();
+  const b64 = data.data?.[0]?.b64_json;
+  if (!b64) throw new Error("未能从响应中提取图片");
+  return `data:image/png;base64,${b64}`;
 };
 const videoRequest = async (config: VideoConfig, model: VideoModel): Promise<string> => {
-  return "";
+  if (!vendor.inputValues.apiKey) throw new Error("缺少API Key");
+  const apiKey = vendor.inputValues.apiKey.replace(/^Bearer\s+/i, "");
+  const baseUrl = vendor.inputValues.baseUrl;
+  const lowerName = model.modelName.toLowerCase();
+
+  // 过滤参考列表
+  const imageRefs = (config.imageBase64 || []).filter(Boolean);
+  const referenceList = config.imageBase64 || [];
+
+  // 构建通用请求体，通过 video/generateVideo 提交任务
+  const body: Record<string, any> = {
+    model: model.modelName,
+    prompt: config.prompt,
+    duration: config.duration,
+    resolution: config.resolution,
+    ...(referenceList.length ? { images: referenceList } : {}),
+    metadata: {
+      aspectRatio: config.aspectRatio,
+      ...(typeof config.audio === "boolean" ? { audio: config.audio } : {}),
+    },
+  };
+
+  logger(`[videoRequest] 提交视频任务，模型: ${model.modelName}`);
+  const response = await fetch(`${baseUrl}/video/generateVideo`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`请求失败，状态码: ${response.status}, 错误信息: ${errorText}`);
+  }
+  const data = await response.json();
+  const taskId = data.data;
+  logger(`[videoRequest] 任务ID: ${taskId}`);
+
+  // 轮询任务状态
+  const res = await pollTask(async () => {
+    const queryResponse = await fetch(`${baseUrl}/video/getVideoStatus`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ taskICode: taskId }),
+    });
+    if (!queryResponse.ok) {
+      const errorText = await queryResponse.text();
+      throw new Error(`轮询失败，状态码: ${queryResponse.status}, 错误信息: ${errorText}`);
+    }
+    const queryData = await queryResponse.json();
+    const status = queryData?.status ?? queryData?.data?.status;
+    switch (status) {
+      case "completed":
+      case "SUCCESS":
+      case "success":
+        return { completed: true, data: queryData.data.data };
+      case "FAILURE":
+      case "failed":
+        return { completed: true, error: queryData?.data?.failReason ?? "视频生成失败" };
+      default:
+        return { completed: false };
+    }
+  });
+
+  if (res.error) throw new Error(res.error);
+  return await urlToBase64(res.data!);
 };
 const ttsRequest = async (config: TTSConfig, model: TTSModel): Promise<string> => {
   return "";

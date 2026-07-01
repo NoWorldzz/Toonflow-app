@@ -1,5 +1,6 @@
 import express from "express";
 import u from "@/utils";
+import pLimit from "p-limit";
 import { z } from "zod";
 import sharp from "sharp";
 import { error, success } from "@/lib/responseFormat";
@@ -23,7 +24,7 @@ export default router.post(
       storyboardIds,
       projectId,
       scriptId,
-      concurrentCount = 5,
+      concurrentCount = 15,
       compulsory = false,
     }: {
       storyboardIds: number[];
@@ -126,17 +127,16 @@ export default router.post(
           });
       }
     };
-    // 按 concurrentCount 控制并发数，分批执行；跳过 shouldGenerateImage === 0 的分镜
+
+    // 使用 p-limit 控制并发，单个任务失败不影响整批
     let generateList = [];
     if (compulsory) {
       generateList = storyboardData;
     } else {
       generateList = storyboardData.filter((item) => item.shouldGenerateImage !== 0);
     }
-    for (let i = 0; i < generateList.length; i += concurrentCount) {
-      const batch = generateList.slice(i, i + concurrentCount);
-      await Promise.all(batch.map(generateTask));
-    }
+    const limit = pLimit(concurrentCount);
+    await Promise.all(generateList.map((item) => limit(() => generateTask(item))));
   },
 );
 async function getAssetsImageBase64(imageIds: number[]) {
