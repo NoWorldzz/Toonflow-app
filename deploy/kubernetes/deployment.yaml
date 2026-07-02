@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: halo-drama
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: halo-drama
+  template:
+    spec:
+      containers:
+      - name: app
+        image: halodrama/app:latest
+        ports:
+        - containerPort: 3000

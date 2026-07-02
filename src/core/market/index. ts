@@ -1,0 +1,90 @@
+/** 插件市场
+ * Halo Drama Plugin Marketplace
+ * 
+ * 官方插件管理、第三方插件审核
+ */
+
+import db from "@/utils/db";
+import { v4 as uuid } from "uuid";
+
+/** 插件市场项 */
+export interface MarketplaceItem {
+  id: string;
+  pluginId: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  icon?: string;
+  category: "vendor" | "node" | "ui" | "exporter" | "importer";
+  downloads: number;
+  rating: number;
+  price: number;          // 0 = 免费
+  featured: boolean;
+  verified: boolean;      // 官方验证
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 获取官方插件列表 */
+export async function getOfficialPlugins(): Promise<MarketplaceItem[]> {
+  return db("o_marketplace").where("verified", true).orderBy("downloads", "desc");
+}
+
+/** 搜索插件 */
+export async function searchPlugins(query: string, category?: string): Promise<MarketplaceItem[]> {
+  let q = db("o_marketplace").where("verified", true);
+  if (category) q = q.where("category", category);
+  q = q.where((builder: any) => {
+    builder.where("name", "like", `%${query}%`).orWhere("description", "like", `%${query}%`);
+  });
+  return q.orderBy("downloads", "desc");
+}
+
+/** 获取插件详情 */
+export async function getPluginDetail(id: string): Promise<MarketplaceItem | null> {
+  return db("o_marketplace").where("id", id).first();
+}
+
+/** 发布到市场 */
+export async function publishToMarket(data: {
+  pluginId: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  category: string;
+  price?: number;
+}): Promise<string> {
+  const id = uuid();
+  await db("o_marketplace").insert({
+    id,
+    pluginId: data.pluginId,
+    name: data.name,
+    version: data.version,
+    author: data.author,
+    description: data.description,
+    category: data.category,
+    downloads: 0,
+    rating: 0,
+    price: data.price || 0,
+    featured: false,
+    verified: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  return id;
+}
+
+/** 下载插件 */
+export async function downloadPlugin(id: string): Promise<{ url: string; version: string }> {
+  const item = await db("o_marketplace").where("id", id).first();
+  if (!item) throw new Error("插件不存在");
+  
+  // 增加下载计数
+  await db("o_marketplace").where("id", id).increment("downloads", 1);
+  
+  return { url: item.downloadUrl, version: item.version };
+}
+
+export default { getOfficialPlugins, searchPlugins, getPluginDetail, publishToMarket, downloadPlugin };
